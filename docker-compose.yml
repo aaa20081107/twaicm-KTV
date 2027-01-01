@@ -11,7 +11,7 @@ services:
       - NODE_ENV=production
       - PORT=3000
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env during setup}
-      - GITHUB_REPO=${GITHUB_REPO:-aaa20081107/twaicm}
+      - GITHUB_REPO=${GITHUB_REPO:-aaa20081107/twaicm-KTV}
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
     volumes:
       - ./logs:/app/logs

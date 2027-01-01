@@ -41,7 +41,7 @@ notepad .env
 ```env
 PORT=3000
 ADMIN_PASSWORD=請設定你的管理員密碼
-GITHUB_REPO=aaa20081107/twaicm
+GITHUB_REPO=aaa20081107/twaicm-KTV
 GITHUB_TOKEN=
 ```
 
@@ -148,7 +148,7 @@ docker compose down
 GitHub 儲存庫：
 
 ```text
-https://github.com/aaa20081107/twaicm
+https://github.com/aaa20081107/twaicm-KTV
 ```
 
 更新版本時：
@@ -178,7 +178,7 @@ https://github.com/aaa20081107/twaicm
 ## GitHub
 
 ```text
-https://github.com/aaa20081107/twaicm
+https://github.com/aaa20081107/twaicm-KTV
 ```
 
 ## License

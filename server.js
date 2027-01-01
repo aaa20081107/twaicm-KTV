@@ -36,7 +36,7 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.get("/api/changelog", async (_req, res) => {
-    const repo = process.env.GITHUB_REPO || "aaa20081107/twaicm";
+    const repo = process.env.GITHUB_REPO || "aaa20081107/twaicm-KTV";
     const token = process.env.GITHUB_TOKEN;
     try {
         const response = await fetch(
