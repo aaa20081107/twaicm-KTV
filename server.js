@@ -28,6 +28,8 @@ const ROOM_PATTERN = /^[A-Z0-9]{5}$/;
 const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const IDLE_LIMIT_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_VIDEO_ID = "2gf3cVY8IPE";
+const CURRENT_VERSION =
+    require(`${__dirname}/package.json`).version || "0.0.0";
 
 app.get("/api/health", (_req, res) => {
     res.json({ ok: true, uptime: process.uptime() });
@@ -36,40 +38,60 @@ app.get("/api/health", (_req, res) => {
 app.get("/api/changelog", async (_req, res) => {
     const repo = process.env.GITHUB_REPO || "aaa20081107/twaicm";
     const token = process.env.GITHUB_TOKEN;
-    if (token) {
-        try {
-            const response = await fetch(
-                `https://api.github.com/repos/${repo}/contents/CHANGELOG.md`,
-                {
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                        Accept: "application/vnd.github+json",
-                        "User-Agent": "twaicm-ktv/1.0"
-                    }
+    try {
+        const response = await fetch(
+            `https://api.github.com/repos/${repo}/contents/CHANGELOG.md`,
+            {
+                headers: {
+                    ...(token
+                        ? { Authorization: `Bearer ${token}` }
+                        : {}),
+                    Accept: "application/vnd.github+json",
+                    "User-Agent": "twaicm-ktv/1.0"
                 }
-            );
-            if (response.ok) {
-                const data = await response.json();
-                const content = Buffer.from(data.content || "", "base64")
-                    .toString("utf8");
-                if (content) return res.json({ content });
             }
-        } catch {
-            // Fall back to bundled CHANGELOG.md.
+        );
+        if (response.ok) {
+            const data = await response.json();
+            const content = Buffer.from(data.content || "", "base64")
+                .toString("utf8");
+            if (content) {
+                return res.json({
+                    content,
+                    currentVersion: CURRENT_VERSION,
+                    latestVersion: parseLatestVersion(content),
+                    repoUrl: `https://github.com/${repo}`
+                });
+            }
         }
+    } catch {
+        // Fall back to bundled CHANGELOG.md.
     }
     try {
         const content = fs.readFileSync(
             `${__dirname}/CHANGELOG.md`,
             "utf8"
         );
-        return res.json({ content });
+        return res.json({
+            content,
+            currentVersion: CURRENT_VERSION,
+            latestVersion: parseLatestVersion(content),
+            repoUrl: `https://github.com/${repo}`
+        });
     } catch {
         return res.status(404).json({
             message: "更新日誌尚未建立"
         });
+
     }
 });
+
+function parseLatestVersion(content) {
+    const match = String(content).match(
+        /^##\s+v?(\d+\.\d+\.\d+)/m
+    );
+    return match?.[1] || null;
+}
 
 app.get("/api/search", async (req, res) => {
     const query = String(req.query.q || "").trim();
