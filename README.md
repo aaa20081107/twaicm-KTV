@@ -1,5 +1,7 @@
 # twaicm KTV
 
+![twaicm KTV Logo](./twaicm%20ktv.png)
+
 twaicm KTV 是一套本機式 KTV 點歌、遙控與管理系統，使用 Node.js、Express、Socket.IO、YouTube IFrame API 與 Docker。
 
 ## 主要功能
@@ -31,7 +33,7 @@ twaicm KTV 是一套本機式 KTV 點歌、遙控與管理系統，使用 Node.j
 3. 在專案資料夾建立 `.env`：
 
 ```powershell
-cd "C:\Users\aaa20081107\Desktop\網站HTML\KTV"
+cd "C:\path\to\twaicm-KTV"
 Copy-Item .env.example .env
 notepad .env
 ```
