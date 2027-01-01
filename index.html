@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>twaicm KTV | 雲端智慧點歌系統</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Noto Sans TC', sans-serif;
+            background: radial-gradient(circle at top right, #1e1b4b 0%, #020617 100%);
+            height: 100vh;
+            overflow: hidden;
+            color: white;
+        }
+        .glass-effect {
+            background: rgba(255, 255, 255, 0.03);
+            backdrop-filter: blur(15px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .neon-glow {
+            text-shadow: 0 0 10px rgba(168, 85, 247, 0.8), 0 0 20px rgba(168, 85, 247, 0.4);
+        }
+        @keyframes gear-rotate {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        .animate-gear:hover svg {
+            animation: gear-rotate 4s linear infinite;
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center relative">
+
+    <div class="absolute top-[-10%] left-[-10%] w-96 h-96 bg-purple-600/10 rounded-full blur-[100px]"></div>
+    <div class="absolute bottom-[-10%] right-[-10%] w-96 h-96 bg-blue-600/10 rounded-full blur-[100px]"></div>
+
+    <main class="z-10 w-full max-w-md px-6 text-center">
+        <header class="mb-12">
+            <h1 class="text-6xl font-black italic tracking-tighter neon-glow mb-2">
+                twaicm<span class="text-purple-500">KTV</span>
+            </h1>
+            <p class="text-gray-400 tracking-[0.4em] text-xs uppercase opacity-60">專業雲端包廂系統</p>
+        </header>
+
+        <section class="glass-effect p-10 rounded-[2.5rem] shadow-2xl">
+            <button id="btn-open-login" class="w-full bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 py-5 rounded-2xl font-bold text-xl transition-all transform hover:scale-[1.02] active:scale-95 shadow-lg shadow-purple-500/20 mb-8 flex items-center justify-center gap-3">
+                <span>🎤</span> 建立專屬包廂
+            </button>
+
+            <div class="flex items-center gap-4 mb-8">
+                <div class="h-[1px] flex-1 bg-gray-800"></div>
+                <span class="text-[10px] text-gray-500 font-bold uppercase tracking-widest">快速進入包廂</span>
+                <div class="h-[1px] flex-1 bg-gray-800"></div>
+            </div>
+
+            <div class="space-y-4">
+                <input type="text" id="join-room-id" placeholder="輸入 5 位房號" maxlength="5" 
+                    class="w-full bg-black/40 border border-gray-700 focus:border-purple-500 text-center text-3xl font-mono tracking-[0.4em] py-4 rounded-xl outline-none transition-all uppercase placeholder:text-sm placeholder:tracking-normal text-white">
+                <button id="btn-join" class="w-full bg-white/5 hover:bg-white/10 border border-white/10 py-4 rounded-xl font-bold transition-all text-gray-300">
+                    進入包廂
+                </button>
+                <p id="join-error" class="text-sm text-red-400 font-bold hidden"></p>
+            </div>
+        </section>
+    </main>
+
+    <div id="login-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md hidden">
+        <div class="glass-effect p-8 rounded-3xl w-full max-w-sm relative mx-4 border border-purple-500/30 text-white">
+            <button id="btn-close-login" class="absolute top-5 right-5 text-gray-500 hover:text-white transition-colors text-xl">✕</button>
+            <h2 class="text-2xl font-bold mb-2 text-center">包廂管理員登入</h2>
+            <p class="text-gray-500 text-xs text-center mb-8">本機模式：請輸入本機管理員密碼</p>
+            
+            <form id="login-form" class="space-y-4">
+                <div>
+                    <label class="text-[10px] uppercase font-bold text-gray-500 ml-1">本機管理員密碼</label>
+                    <input type="password" id="password" required placeholder="••••••••" class="w-full bg-white/5 border border-gray-700 p-3 rounded-xl outline-none focus:border-purple-500 mt-1 text-white">
+                </div>
+                <button type="submit" id="btn-login-submit" class="w-full bg-purple-600 py-4 rounded-xl font-bold hover:bg-purple-500 transition-all mt-4 shadow-lg shadow-purple-600/30">
+                    驗證權限並建立
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <div id="update-notice" class="fixed bottom-24 right-8 z-40">
+        <button id="btn-update-log" class="bg-black/60 hover:bg-black/80 border border-purple-500/30 px-5 py-3 rounded-2xl backdrop-blur-md text-left transition-all">
+            <span class="block text-[10px] text-purple-400 font-bold uppercase tracking-tighter mb-1">更新日誌</span>
+            <span class="text-sm font-bold text-gray-300">v1.0.0 更新通知</span>
+        </button>
+    </div>
+
+    <div id="update-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/90 backdrop-blur-md">
+        <div class="glass-effect p-8 rounded-3xl w-full max-w-lg relative mx-4 border border-purple-500/30 text-white max-h-[80vh] overflow-y-auto">
+            <button id="btn-close-update" class="absolute top-5 right-5 text-gray-500 hover:text-white transition-colors text-xl">✕</button>
+            <h2 class="text-2xl font-bold mb-2 text-center">twaicm KTV 更新日誌</h2>
+            <pre id="update-log-content" class="whitespace-pre-wrap text-sm text-gray-300 leading-7 mt-6">載入中...</pre>
+        </div>
+    </div>
+
+    <footer class="fixed bottom-8 right-8">
+        <button id="btn-go-admin" class="animate-gear group flex items-center gap-4 bg-black/40 hover:bg-black/60 border border-white/5 p-2 pr-6 rounded-2xl backdrop-blur-md transition-all">
+            <div class="w-12 h-12 bg-gray-800/50 rounded-xl flex items-center justify-center transition-colors group-hover:bg-purple-900/40">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 text-gray-500 group-hover:text-purple-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                </svg>
+            </div>
+            <div class="text-left">
+                <span class="block text-[10px] text-purple-400 font-bold uppercase tracking-tighter mb-1">Administrator</span>
+                <span class="text-sm font-bold text-gray-300">系統管理後台</span>
+            </div>
+        </button>
+    </footer>
+
+    <script type="module">
+        const socket = io();
+        const updateModal = document.getElementById("update-modal");
+        const updateLogContent =
+            document.getElementById("update-log-content");
+
+        document.getElementById("btn-update-log").onclick = async () => {
+            updateModal.classList.remove("hidden");
+            updateModal.classList.add("flex");
+            updateLogContent.innerText = "載入中...";
+            try {
+                const response = await fetch("/api/changelog");
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message || "讀取失敗");
+                updateLogContent.innerText = data.content;
+            } catch (error) {
+                updateLogContent.innerText =
+                    error.message || "無法讀取更新日誌";
+            }
+        };
+        document.getElementById("btn-close-update").onclick = () => {
+            updateModal.classList.add("hidden");
+            updateModal.classList.remove("flex");
+        };
+
+        // UI 元件
+        const loginModal = document.getElementById('login-modal');
+        const btnOpenLogin = document.getElementById('btn-open-login');
+        const btnCloseLogin = document.getElementById('btn-close-login');
+        const loginForm = document.getElementById('login-form');
+
+        btnOpenLogin.onclick = () => loginModal.classList.remove('hidden');
+        btnCloseLogin.onclick = () => loginModal.classList.add('hidden');
+
+        // 登入邏輯
+        loginForm.onsubmit = async (e) => {
+            e.preventDefault();
+            const password = document.getElementById('password').value;
+            const submitBtn = document.getElementById('btn-login-submit');
+
+            submitBtn.disabled = true;
+            submitBtn.innerText = "驗證權限中...";
+
+            try {
+                const created = await new Promise(resolve => {
+                    socket.emit("room:create", { password }, resolve);
+                });
+
+                if (!created?.ok) {
+                    throw new Error(created?.message || "建立包廂失敗");
+                }
+
+                location.href = `host.html?room=${created.roomId}`;
+
+            } catch (error) {
+                alert(error.message || "登入失敗");
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.innerText = "驗證權限並建立";
+            }
+        };
+
+        // 進入包廂
+        document.getElementById('btn-join').onclick = async () => {
+            const error = document.getElementById('join-error');
+            const roomId = document.getElementById('join-room-id')
+                .value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+            error.classList.add('hidden');
+
+            if (!/^[A-Z0-9]{5}$/.test(roomId)) {
+                error.textContent = "請輸入完整的 5 碼英數房號";
+                error.classList.remove('hidden');
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/rooms/${roomId}/validate`);
+                const data = await response.json();
+                if (!response.ok || !data.valid) {
+                    error.textContent = data.message || "房號不存在";
+                    error.classList.remove('hidden');
+                    return;
+                }
+                location.href = `room.html?room=${roomId}`;
+            } catch {
+                error.textContent = "無法連線後端，請稍後再試";
+                error.classList.remove('hidden');
+            }
+        };
+
+        // 系統管理跳轉
+        document.getElementById('btn-go-admin').onclick = () => {
+            location.href = "admin.html";
+        };
+    </script>
+</body>
+</html>

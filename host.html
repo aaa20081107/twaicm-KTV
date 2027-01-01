@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>twaicm KTV 系統</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; font-family: 'Noto Sans TC', sans-serif; }
+        #player-container { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 10; }
+        #player { width: 100%; height: 100%; }
+        .click-shield { position: absolute; inset: 0; z-index: 20; background: transparent; cursor: none; }
+
+        /* 頂部跑馬燈 */
+        #marquee-container {
+            position: absolute; top: 30px; left: 0; width: 100%; height: 60px;
+            z-index: 100; overflow: hidden; pointer-events: none;
+        }
+
+        .marquee-text {
+            position: absolute; white-space: nowrap; 
+            color: #facc15; font-size: 36px; font-weight: 900;
+            text-shadow: 3px 3px 6px rgba(0,0,0,1), -1px -1px 0 rgba(0,0,0,1), 1px -1px 0 rgba(0,0,0,1), -1px 1px 0 rgba(0,0,0,1), 1px 1px 0 rgba(0,0,0,1);
+            will-change: transform;
+        }
+
+        /* 待機畫面 */
+        #standby { z-index: 50; background: radial-gradient(circle at center, #1e1b4b, #000); transition: opacity 0.8s; }
+        .glow-text { text-shadow: 0 0 30px rgba(168, 85, 247, 0.6); }
+
+        /* 右下角 UI */
+        .ui-panel { transition: all 0.8s ease; }
+        .ui-idle { opacity: 0.1; filter: blur(2px); transform: scale(0.9); }
+
+        body.admin-view #marquee-container {
+            top: 15px !important;
+            height: 30px !important;
+        }
+        body.admin-view #marquee-content {
+            font-size: 18px !important;
+        }
+        body.admin-view #ui-container {
+            bottom: 5px !important;
+            right: 5px !important;
+            transform: scale(0.5) !important;
+            transform-origin: bottom right !important;
+        }
+        body.admin-view #room-status {
+            top: 12px !important;
+            right: 5px !important;
+            transform: scale(0.5) !important;
+            transform-origin: top right !important;
+        }
+        body.admin-view #standby h1 {
+            font-size: 5rem !important;
+        }
+        body.admin-view #standby p {
+            font-size: 1.5rem !important;
+        }
+        body.admin-view #standby-qrcode {
+            transform: scale(0.5) !important;
+        }
+        body.admin-view #btn-default-bg {
+            font-size: 0.75rem !important;
+        }
+    </style>
+</head>
+<body>
+    <div id="marquee-container">
+        <div id="marquee-content" class="marquee-text"></div>
+    </div>
+
+    <div id="standby" class="absolute inset-0 flex flex-col items-center justify-center text-center">
+        <h1 class="text-[10rem] font-black text-white italic mb-6 glow-text tracking-tighter uppercase">KTV</h1>
+        <p class="text-purple-300 text-3xl tracking-[0.8em] font-bold">歡迎使用 twaicm KTV 點歌系統</p>
+        <div id="standby-qrcode" class="mt-8 p-4 bg-white rounded-3xl"></div>
+        <button id="btn-default-bg" class="mt-6 px-6 py-3 bg-purple-600 rounded-xl font-bold">
+            播放預設歌曲
+        </button>
+    </div>
+
+    <div id="player-container">
+        <div id="player"></div>
+        <div class="click-shield"></div>
+    </div>
+
+    <div id="room-status" class="hidden"></div>
+
+    <div id="ui-container" class="fixed bottom-10 right-10 z-[60] flex flex-col items-end gap-4 ui-panel">
+        <div id="qrcode" class="p-4 bg-white rounded-3xl shadow-2xl"></div>
+        <div class="bg-black/60 backdrop-blur-md px-8 py-3 rounded-2xl font-black text-3xl border border-white/10 flex items-center gap-4">
+            <span class="text-white/40 text-sm font-bold tracking-widest uppercase">包廂房號</span>
+            <span id="room-id" class="text-yellow-400 font-mono">----</span>
+        </div>
+    </div>
+
+    <script type="module">
+        const roomId = (new URLSearchParams(window.location.search).get('room')
+            || new URLSearchParams(window.location.search).get('id')
+            || '').trim().toUpperCase();
+        document.getElementById('room-id').innerText = roomId;
+
+        // --- 修正後的 QR Code 網址產生邏輯 ---
+        // 取得當前目錄路徑並強制指向 room.html
+        const urlObj = new URL(window.location.href);
+        const pathParts = urlObj.pathname.split('/');
+        pathParts[pathParts.length - 1] = 'room.html'; 
+        const targetUrl = urlObj.origin + pathParts.join('/') + "?room=" + roomId;
+        
+        new QRCode(document.getElementById("qrcode"), { 
+            text: targetUrl, 
+            width: 130, 
+            height: 130, 
+            correctLevel : QRCode.CorrectLevel.H 
+        });
+
+        new QRCode(document.getElementById("standby-qrcode"), {
+            text: targetUrl,
+            width: 220,
+            height: 220,
+            correctLevel: QRCode.CorrectLevel.H
+        });
+
+        const DEFAULT_VIDEO_ID = "2gf3cVY8IPE";
+        const adminView = new URLSearchParams(window.location.search)
+            .get("adminView") === "1";
+        document.body.classList.toggle("admin-view", adminView);
+        let player, playlist = [], currentUid = null, marqueeIdx, idleTimer;
+        const socket = io();
+        let isPausedByCmd = false;
+        let isMarqueeRunning = false; 
+        const marqueeQueue = [];
+        let currentMarqueeKind = null;
+        let nextPromptKey = null;
+        let lastWelcomeAt = 0;
+        let roomTimeExpiresAt = null;
+        let roomTimePendingClose = false;
+        let roomTimePlaybackEnded = false;
+        let adminPaused = false;
+        let timeExpired = false;
+        let timeExpiredShown = false;
+        let lastRoomTimeResetToken = null;
+        let previousAdminPaused = false;
+        let previousPausedByCmd = false;
+
+        window.onYouTubeIframeAPIReady = () => {
+            player = new YT.Player('player', {
+                playerVars: {
+                    'autoplay': 1,
+                    'controls': 0,
+                    'rel': 0,
+                    'modestbranding': 1,
+                    'vq': 'highres',
+                    'disablekb': 1,
+                    'fs': 0,
+                    'iv_load_policy': 3,
+                    'cc_load_policy': 0,
+                    'playsinline': 1
+                    ,'mute': 1
+                },
+                events: {
+                    'onReady': (event) => {
+                        disableCaptions(event.target);
+                        if (adminView) event.target.mute();
+                        requestRoomState();
+                        resetIdleTimer();
+                        startMonitor();
+                    },
+                    'onStateChange': (e) => { 
+                        if(e.data === 1) {
+                            disableCaptions(e.target);
+                            if (adminView) e.target.mute();
+                        }
+                        if(e.data === 1) setHighestQuality(e.target);
+                        if(e.data === 0) {
+                            if (roomTimePendingClose) socket.emit("host:ended");
+                            else playNext();
+                        }
+                        resetIdleTimer();
+                    }
+                }
+            });
+        };
+
+        function resetIdleTimer() {
+            const ui = document.getElementById('ui-container');
+            ui.classList.remove('ui-idle');
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+                if(player && player.getPlayerState() === 1 && playlist.length > 0) {
+                    ui.classList.add('ui-idle');
+                }
+            }, 12000);
+        }
+
+        function setHighestQuality(target) {
+            const levels = target.getAvailableQualityLevels?.() || [];
+            const order = ["highres", "hd1080", "hd720", "large", "medium", "small", "tiny"];
+            const quality = order.find(level => levels.includes(level)) || "highres";
+            target.setPlaybackQuality(quality);
+        }
+
+        function disableCaptions(target) {
+            try {
+                target.setOption("captions", "track", {});
+            } catch (error) {
+                console.warn("Unable to disable YouTube captions:", error);
+            }
+        }
+
+        function getPlayerIframe() {
+                if (typeof player?.getIframe === "function") {
+                    return player.getIframe();
+                }
+                if (player?.tagName === "IFRAME") return player;
+                return document.querySelector("#player iframe");
+        }
+
+        function postPlayerCommand(func, args = []) {
+                const iframe = getPlayerIframe();
+                iframe?.contentWindow?.postMessage(JSON.stringify({
+                    event: "command",
+                    func,
+                    args
+                }), "*");
+        }
+
+        function loadPlayerVideo(videoId, startSeconds = 0) {
+                if (typeof player?.loadVideoById === "function") {
+                    player.loadVideoById({ videoId, startSeconds });
+                } else {
+                    const iframe = getPlayerIframe();
+                    if (iframe?.tagName === "IFRAME") {
+                        iframe.onload = () => {
+                            postPlayerCommand("loadVideoById", [{
+                                videoId,
+                                startSeconds
+                            }]);
+                            postPlayerCommand("playVideo");
+                        };
+                        const mute = adminView ? 1 : 0;
+                        const start = Math.floor(startSeconds);
+                        iframe.src =
+                            `https://www.youtube.com/embed/${videoId}` +
+                            `?enablejsapi=1&autoplay=1&mute=${mute}` +
+                            `&controls=0&rel=0&modestbranding=1&playsinline=1` +
+                            `&iv_load_policy=3&cc_load_policy=0&start=${start}`;
+                    } else {
+                        postPlayerCommand("loadVideoById", [{
+                            videoId,
+                            startSeconds
+                        }]);
+                    }
+                }
+        }
+
+        function playPlayerVideo() {
+                if (typeof player?.playVideo === "function") {
+                    player.playVideo();
+                } else {
+                    postPlayerCommand("playVideo");
+                }
+        }
+
+        function pausePlayerVideo() {
+                if (typeof player?.pauseVideo === "function") {
+                    player.pauseVideo();
+                } else {
+                    postPlayerCommand("pauseVideo");
+                }
+        }
+
+        function seekPlayerTo(seconds) {
+                if (typeof player?.seekTo === "function") {
+                    player.seekTo(seconds, true);
+                } else {
+                    postPlayerCommand("seekTo", [seconds, true]);
+            }
+        }
+
+        function cancelExpiredMarquee() {
+            removeQueuedMarquee("time-expired");
+            if (currentMarqueeKind !== "time-expired") return;
+            cancelAnimationFrame(marqueeIdx);
+            const content = document.getElementById("marquee-content");
+            content.innerText = "";
+            content.style.transform = "translateX(0)";
+            isMarqueeRunning = false;
+            currentMarqueeKind = null;
+            timeExpiredShown = true;
+            processMarqueeQueue();
+        }
+
+        function cancelCurrentMarquee() {
+            cancelAnimationFrame(marqueeIdx);
+            const content = document.getElementById("marquee-content");
+            content.innerText = "";
+            content.style.transform = "translateX(0)";
+            isMarqueeRunning = false;
+            currentMarqueeKind = null;
+        }
+
+        function updateRoomStatus() {
+                const status = document.getElementById("room-status");
+                if (adminPaused) {
+                    status.innerText = "已由管理員暫停";
+                    status.className = "fixed top-24 right-10 z-[70] px-5 py-3 rounded-2xl bg-red-600/80 text-white text-xl font-black";
+                    return;
+                }
+                if (isPausedByCmd) {
+                    status.innerText = "已暫停";
+                    status.className = "fixed top-24 right-10 z-[70] px-5 py-3 rounded-2xl bg-red-600/80 text-white text-xl font-black";
+                    return;
+                }
+                if (roomTimePendingClose) {
+                    status.innerText = "時間到，待當曲播完後關閉";
+                    status.className = "fixed top-24 right-10 z-[70] px-5 py-3 rounded-2xl bg-orange-600/80 text-white text-xl font-black";
+                    return;
+                }
+                if (roomTimePlaybackEnded) {
+                    status.innerText = "當曲已播完，等待加時";
+                    status.className = "fixed top-24 right-10 z-[70] px-5 py-3 rounded-2xl bg-orange-600/80 text-white text-xl font-black";
+                    return;
+                }
+                if (roomTimeExpiresAt) {
+                    const remaining = Math.max(0, roomTimeExpiresAt - Date.now());
+                    const minutes = Math.floor(remaining / 60000);
+                    const seconds = Math.floor((remaining % 60000) / 1000);
+                    status.innerText = `剩餘 ${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+                    status.className = "fixed top-24 right-10 z-[70] px-5 py-3 rounded-2xl bg-black/70 text-yellow-400 text-xl font-black";
+                    return;
+                }
+                status.innerText = "";
+                status.className = "hidden";
+        }
+
+        function startMonitor() {
+            setInterval(() => {
+                const now = Date.now();
+                if (now - lastWelcomeAt >= 2 * 60 * 1000) {
+                    lastWelcomeAt = now;
+                    enqueueMarquee(
+                        "🎤 歡迎使用 twaicm KTV 系統，祝您歌聲動聽、用餐愉快！ 🎤",
+                        "welcome"
+                    );
+                }
+
+                if (adminPaused) {
+                    ensureStateMarquee(
+                        "admin-pause",
+                        "您的包廂已由管理員暫停，請聯絡管理員，解鎖後以便繼續",
+                        true
+                    );
+                    return;
+                }
+                if (isPausedByCmd) {
+                    ensureStateMarquee(
+                        "pause",
+                        "▌▌ 包廂暫停中 - 請點擊手機遙控器恢復播放 ▌▌",
+                        true
+                    );
+                    return;
+                }
+
+                if (playlist.length === 0) {
+                    if (timeExpired) return;
+                    ensureStateMarquee(
+                        "empty",
+                        "✨ 感謝您使用twaicm點歌系統，目前暫未撥放任何歌曲，請掃描右下角 QR Code 即可開始點歌！ ✨",
+                        true
+                    );
+                    return;
+                }
+
+                if (!player || typeof player.getDuration !== 'function') return;
+                const duration = player.getDuration();
+                const currentTime = player.getCurrentTime();
+                const remain = duration - currentTime;
+
+                if (remain > 0 && remain <= 60) {
+                    const nextSongName = (playlist.length > 1) ? playlist[1].title : "待點歌，趕快拿起手機點歌吧！";
+                    const promptKey = `${currentUid}|${playlist[1]?.uid || "empty"}`;
+                    const lastSongWaiting =
+                        playlist.length === 1 &&
+                        (roomTimePendingClose || roomTimePlaybackEnded);
+                    if (!lastSongWaiting && nextPromptKey !== promptKey) {
+                        nextPromptKey = promptKey;
+                        enqueueMarquee(`⏭ 下一首準備：${nextSongName} 🎤`, "next");
+                    }
+                }
+            }, 1000);
+        }
+
+        function enqueueMarquee(text, kind, priority = false) {
+            const important = ["pause", "admin-pause", "time-expired"].includes(kind);
+            if (important) {
+                removeQueuedMarquee(kind);
+                if (isMarqueeRunning &&
+                    currentMarqueeKind !== kind) {
+                    cancelCurrentMarquee();
+                }
+            }
+            if (marqueeQueue.some(item => item.kind === kind) ||
+                (isMarqueeRunning && currentMarqueeKind === kind)) return;
+            const item = { text, kind };
+            if (priority) marqueeQueue.unshift(item);
+            else marqueeQueue.push(item);
+            processMarqueeQueue();
+        }
+
+        function ensureStateMarquee(kind, text, priority) {
+            if (kind === "empty") {
+                removeQueuedMarquee("pause");
+            } else {
+                removeQueuedMarquee("empty");
+            }
+            enqueueMarquee(text, kind, priority);
+        }
+
+        function removeQueuedMarquee(kind) {
+            for (let i = marqueeQueue.length - 1; i >= 0; i--) {
+                if (marqueeQueue[i].kind === kind) marqueeQueue.splice(i, 1);
+            }
+        }
+
+        function processMarqueeQueue() {
+            if (isMarqueeRunning || marqueeQueue.length === 0) return;
+            const item = marqueeQueue.shift();
+            currentMarqueeKind = item.kind;
+            startMarquee(item.text, item.kind);
+        }
+
+        function endPauseMarquee() {
+            removeQueuedMarquee("pause");
+            removeQueuedMarquee("admin-pause");
+            removeQueuedMarquee("welcome");
+            if (["pause", "admin-pause"].includes(currentMarqueeKind)) {
+                cancelCurrentMarquee();
+            }
+            enqueueMarquee(
+                "🎤 歡迎使用 twaicm KTV 系統，祝您歌聲動聽、用餐愉快！ 🎤",
+                "welcome",
+                true
+            );
+        }
+
+        function startMarquee(text, kind) {
+            const content = document.getElementById('marquee-content');
+            content.innerText = text;
+            isMarqueeRunning = true;
+
+            let pos = window.innerWidth;
+            function animate() {
+                pos -= 3;
+                if (pos < -content.offsetWidth) {
+                    content.innerText = "";
+                    content.style.transform = "translateX(0)";
+                    isMarqueeRunning = false;
+                    currentMarqueeKind = null;
+                    if (kind === "empty" && playlist.length === 0) {
+                        enqueueMarquee(text, kind);
+                    } else if (kind === "pause" && isPausedByCmd &&
+                        !adminPaused) {
+                        enqueueMarquee(text, kind);
+                    } else if (kind === "admin-pause" && adminPaused) {
+                        enqueueMarquee(text, kind);
+                    }
+                    processMarqueeQueue();
+                    return;
+                }
+                content.style.transform = `translateX(${pos}px)`;
+                marqueeIdx = requestAnimationFrame(animate);
+            }
+            marqueeIdx = requestAnimationFrame(animate);
+        }
+
+        function listen() {
+            requestRoomState();
+
+            socket.on("state:update", ({ state, serverNow }) => {
+                applyServerState(state, serverNow);
+            });
+
+            socket.on("command", ({ type, payload, state, serverNow }) => {
+                if (type === "SEEK" && player) {
+                    const current =
+                        typeof player.getCurrentTime === "function"
+                            ? player.getCurrentTime()
+                            : 0;
+                    const target =
+                        current + Number(payload.val || payload.seconds || 0);
+                    seekPlayerTo(target);
+                    socket.emit("host:position", { seconds: target });
+                }
+                if (type === "REPLAY" && player) {
+                    seekPlayerTo(0);
+                    playPlayerVideo();
+                }
+                applyServerState(state, serverNow);
+            });
+
+            socket.on("room:closed", ({ message }) => {
+                alert(message);
+                location.href = "index.html";
+            });
+
+            socket.on("host:sync", ({ state, serverNow }) => {
+                applyServerState(state, serverNow);
+                updateRoomStatus();
+                if (state.isPlaying) playPlayerVideo();
+                else pausePlayerVideo();
+                const status = document.getElementById("room-status");
+                status.innerText = "已同步";
+                status.className = "fixed top-24 right-10 z-[70] px-5 py-3 rounded-2xl bg-cyan-600/80 text-white text-xl font-black";
+                setTimeout(updateRoomStatus, 2000);
+            });
+        }
+
+        function requestRoomState() {
+            socket.emit("room:join", { roomId, role: "host" }, response => {
+                if (!response?.ok) {
+                    alert(response?.message || "房號不存在");
+                    location.href = "index.html";
+                    return;
+                }
+                applyServerState(response.state, response.serverNow);
+            });
+        }
+
+        function applyServerState(data, serverNow) {
+            playlist = data.playlist || [];
+            const emptyPlaylist = playlist.length === 0;
+            roomTimeExpiresAt = data.roomTimeExpiresAt || null;
+            roomTimePendingClose = Boolean(data.roomTimePendingClose);
+            const playbackEnded = Boolean(data.roomTimePlaybackEnded);
+            roomTimePlaybackEnded = playbackEnded;
+            const resetToken = Number(data.roomTimeResetToken) || null;
+            if (resetToken && resetToken !== lastRoomTimeResetToken) {
+                lastRoomTimeResetToken = resetToken;
+                timeExpired = false;
+                timeExpiredShown = false;
+                removeQueuedMarquee("time-expired");
+                if (currentMarqueeKind === "time-expired") {
+                    cancelExpiredMarquee();
+                }
+            }
+            adminPaused = Boolean(data.adminPaused);
+            isPausedByCmd = !data.isPlaying;
+            if ((previousAdminPaused !== adminPaused ||
+                previousPausedByCmd !== isPausedByCmd) &&
+                currentMarqueeKind === "time-expired") {
+                cancelExpiredMarquee();
+            }
+            const pauseEnded =
+                (previousAdminPaused && !adminPaused) ||
+                (previousPausedByCmd && !isPausedByCmd);
+            if (pauseEnded &&
+                ["pause", "admin-pause"].includes(currentMarqueeKind)) {
+                endPauseMarquee();
+            } else if (pauseEnded) {
+                removeQueuedMarquee("pause");
+            }
+            previousAdminPaused = adminPaused;
+            previousPausedByCmd = isPausedByCmd;
+            if (playbackEnded && !timeExpired) {
+                timeExpired = true;
+                timeExpiredShown = false;
+                enqueueMarquee(
+                    "感謝使用twaicm系統，您的包間時間已到，如有加時需求請聯絡管理員。",
+                    "time-expired",
+                    true
+                );
+            }
+            if (emptyPlaylist && !isPausedByCmd) {
+                removeQueuedMarquee("pause");
+            } else if (data.isPlaying) {
+                removeQueuedMarquee("pause");
+                removeQueuedMarquee("empty");
+            }
+            if (adminPaused) {
+                ensureStateMarquee(
+                    "admin-pause",
+                    "您的包廂已由管理員暫停，請聯絡管理員，解鎖後便繼續",
+                    true
+                );
+            } else if (isPausedByCmd) {
+                ensureStateMarquee(
+                    "pause",
+                    "▌▌ 包廂暫停中 - 請點擊手機遙控器恢復播放 ▌▌",
+                    true
+                );
+            }
+            updateRoomStatus();
+            const target = data.currentVideoId || playlist[0]?.id ||
+                (emptyPlaylist ? DEFAULT_VIDEO_ID : null);
+            let elapsed = Number(data.pausedAtSeconds || 0);
+            if (data.isPlaying && data.startedAtTimestamp) {
+                elapsed += (serverNow - data.startedAtTimestamp) / 1000;
+            }
+
+            const shouldPlayDefault =
+                playbackEnded && currentUid !== DEFAULT_VIDEO_ID;
+            if (currentUid !== target) {
+                nextPromptKey = null;
+                currentUid = target;
+                loadPlayerVideo(target, elapsed);
+                const standby = document.getElementById('standby');
+                standby.style.opacity = '0';
+                standby.style.display = 'none';
+            } else if (player && !emptyPlaylist) {
+                const diff = Math.abs(player.getCurrentTime() - elapsed);
+                if (diff > 1.5) player.seekTo(elapsed, true);
+            }
+
+            if (shouldPlayDefault || data.isPlaying ||
+                (emptyPlaylist && !playbackEnded && data.isPlaying)) {
+                playPlayerVideo();
+            }
+            else pausePlayerVideo();
+        }
+
+        async function playNext() {
+            if(playlist.length > 0) {
+                socket.emit("command", { type: "NEXT_SONG", payload: {} });
+            } else {
+                currentUid = DEFAULT_VIDEO_ID;
+                loadPlayerVideo(DEFAULT_VIDEO_ID);
+                playPlayerVideo();
+            }
+        }
+
+        const tag = document.createElement('script');
+        tag.src = "https://www.youtube.com/iframe_api";
+        document.head.appendChild(tag);
+        listen();
+        setInterval(updateRoomStatus, 1000);
+
+        document.getElementById("btn-default-bg").onclick = () => {
+            currentUid = DEFAULT_VIDEO_ID;
+            loadPlayerVideo(currentUid);
+            const standby = document.getElementById("standby");
+            standby.style.opacity = "0";
+            standby.style.display = "none";
+        };
+    </script>
+</body>
+</html>

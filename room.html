@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>twaicm KTV | 行動遙控器</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&display=swap" rel="stylesheet">
+    <style>
+        body { 
+            background: radial-gradient(circle at top right, #1e1b4b 0%, #020617 100%); 
+            color: white; 
+            font-family: 'Noto Sans TC', sans-serif;
+            overscroll-behavior: none;
+            min-height: 100vh;
+        }
+        .glass-effect {
+            background: rgba(255, 255, 255, 0.03);
+            backdrop-filter: blur(15px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .neon-text {
+            text-shadow: 0 0 10px rgba(168, 85, 247, 0.8), 0 0 20px rgba(168, 85, 247, 0.4);
+        }
+        .btn-active:active { transform: scale(0.95); transition: 0.1s; }
+        .tab-active { 
+            color: #a855f7; 
+            border-bottom: 3px solid #a855f7;
+            text-shadow: 0 0 8px rgba(168, 85, 247, 0.5);
+        }
+        body.admin-panel-open main {
+            flex: 0 0 calc(100vh - var(--header-nav-height, 0px) - var(--panel-height, 320px));
+            height: calc(100vh - var(--header-nav-height, 0px) - var(--panel-height, 320px));
+            overflow-y: auto;
+        }
+        body.admin-panel-open #admin-panel {
+            display: block !important;
+        }
+        ::-webkit-scrollbar { width: 0px; background: transparent; }
+    </style>
+</head>
+<body class="flex flex-col">
+
+    <div class="fixed top-[-5%] right-[-5%] w-64 h-64 bg-purple-600/10 rounded-full blur-[80px] -z-10"></div>
+
+    <header class="p-6 pb-4 bg-black/20 backdrop-blur-lg relative border-b border-white/5">
+        <div class="flex justify-between items-start mb-4">
+            <div>
+                <h1 class="text-2xl font-black italic tracking-tighter neon-text uppercase">
+                    twaicm<span class="text-purple-500">KTV</span>
+                </h1>
+                <p class="text-[10px] text-gray-500 font-bold uppercase tracking-[0.3em] opacity-60">行動遙控器</p>
+            </div>
+            <div id="admin-gate" class="bg-white/5 p-2 rounded-xl border border-white/10 active:bg-purple-500/20 transition-colors">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+            </div>
+        </div>
+
+        <div class="glass-effect rounded-2xl p-4 flex items-center justify-between border-l-4 border-l-purple-500">
+            <div class="flex flex-col flex-shrink-0">
+                <span class="text-[10px] text-purple-400 font-bold mb-1 tracking-widest uppercase">包廂房號</span>
+                <span id="display-room-id" class="text-2xl font-mono font-black text-yellow-400 tracking-tighter">-----</span>
+            </div>
+
+            <div class="glass-effect rounded-2xl p-4 mx-3 min-w-0 flex-1 border-l-4 border-l-yellow-400">
+                <span class="text-[10px] text-yellow-400 font-bold mb-1 tracking-widest uppercase">當期歌曲</span>
+                <p id="current-song-title" class="text-sm font-black text-white w-full overflow-hidden text-ellipsis whitespace-nowrap">載入中...</p>
+                <p id="current-song-id" class="text-[10px] text-gray-500 font-mono mt-1">----</p>
+            </div>
+            <div class="text-right flex-shrink-0">
+                <span class="text-[10px] text-gray-500 font-bold mb-1 block tracking-widest uppercase">操作控制台</span>
+                <div class="flex items-center gap-1.5 justify-end">
+                    <div id="admin-status-dot" class="w-2 h-2 bg-gray-500 rounded-full"></div>
+                    <span id="admin-status-text" class="text-xs font-bold text-gray-500">未授權</span>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <nav class="flex px-6 bg-black/10 border-b border-white/5 relative backdrop-blur-md">
+        <button id="tab-request" class="flex-1 py-4 text-sm font-black tab-active">我要點歌</button>
+        <button id="tab-queue" class="flex-1 py-4 text-sm font-black text-gray-500">待播清單 (<span id="queue-count">0</span>)</button>
+    </nav>
+
+    <main class="flex-1 p-6 overflow-y-auto">
+        <section id="section-request" class="space-y-6">
+            <div class="glass-effect p-6 rounded-[2.5rem] shadow-2xl border-purple-500/20">
+                <div class="flex items-center gap-2 mb-4 px-1">
+                    <span class="text-lg">🎬</span>
+                    <label class="text-sm font-bold text-gray-300">歌名或 YouTube 影片網址</label>
+                </div>
+                <div class="relative mb-6">
+                    <input type="text" id="yt-url" placeholder="輸入歌名或長按貼上 YouTube 網址..." 
+                        class="w-full bg-black/40 border border-gray-700 p-4 pr-12 rounded-2xl outline-none focus:border-purple-500 transition-all text-white placeholder:text-gray-600">
+                    <button id="btn-clear" data-control-lock class="absolute right-4 top-1/2 -translate-y-1/2 text-gray-500">✕</button>
+                </div>
+                <button id="btn-add" data-control-lock class="w-full bg-gradient-to-r from-purple-600 to-indigo-600 py-5 rounded-2xl font-black text-lg text-white shadow-lg shadow-purple-900/40 btn-active flex items-center justify-center gap-3">
+                    <span>🔎</span> 搜尋歌曲
+                </button>
+                <div id="search-results" class="space-y-3 mt-4"></div>
+            </div>
+        </section>
+
+        <section id="section-queue" class="hidden space-y-4">
+            <div id="queue" class="space-y-3"></div>
+        </section>
+    </main>
+
+    <footer id="admin-panel" class="hidden fixed bottom-0 left-0 w-full glass-effect border-t border-purple-500/30 p-6 pt-4 rounded-t-[2.5rem] shadow-[0_-10px_50px_rgba(0,0,0,0.8)] z-40">
+        <div class="w-16 h-1 bg-gray-700 rounded-full mx-auto mb-8 opacity-40"></div>
+        <div class="grid grid-cols-4 gap-3 mb-6">
+            <button data-control-lock onclick="sendCmd('seek', -10)" class="bg-white/5 border border-white/10 py-5 rounded-2xl btn-active flex flex-col items-center justify-center gap-1">
+                <span class="text-xl">⏪</span>
+                <span class="text-[10px] font-bold text-gray-400">倒退</span>
+            </button>
+            <button id="btn-pause" data-control-lock class="bg-purple-600/20 border border-purple-500/40 text-purple-400 py-5 rounded-2xl btn-active flex flex-col items-center justify-center gap-1">
+                <span id="pause-icon" class="text-xl">⏸</span>
+                <span id="pause-text" class="text-[10px] font-bold">暫停</span>
+            </button>
+            <button data-control-lock onclick="sendCmd('seek', 10)" class="bg-white/5 border border-white/10 py-5 rounded-2xl btn-active flex flex-col items-center justify-center gap-1">
+                <span class="text-xl">⏩</span>
+                <span class="text-[10px] font-bold text-gray-400">前進</span>
+            </button>
+            <button id="btn-replay" data-control-lock class="bg-blue-600/20 border border-blue-500/40 text-blue-400 py-5 rounded-2xl btn-active flex flex-col items-center justify-center gap-1">
+                <span class="text-xl">🔄</span>
+                <span class="text-[10px] font-bold">重播</span>
+            </button>
+        </div>
+        <button id="btn-skip" data-control-lock class="w-full bg-red-600/90 py-5 rounded-2xl font-black text-white shadow-xl shadow-red-900/20 btn-active flex items-center justify-center gap-3">
+            <span>⏭</span> 切換下一首歌曲
+        </button>
+    </footer>
+
+    <div id="toast" class="fixed top-28 left-1/2 -translate-x-1/2 px-8 py-3 bg-indigo-600 text-white rounded-full text-sm font-black shadow-2xl opacity-0 pointer-events-none transition-all duration-300 z-50 border border-white/20"></div>
+
+    <script type="module">
+        const roomId = (new URLSearchParams(window.location.search).get('room')
+            || new URLSearchParams(window.location.search).get('id')
+            || '').trim().toUpperCase();
+
+        if(!/^[A-Z0-9]{5}$/.test(roomId)) {
+            document.getElementById('admin-status-text').innerText = "請掃描大螢幕 QR Code 或輸入有效房號";
+            document.querySelectorAll('button').forEach(button => button.disabled = true);
+        }
+        document.getElementById('display-room-id').innerText = roomId;
+
+        let playlist = [], isPaused = false;
+        let isAdmin = true;
+        let adminPaused = false;
+        let roomTimePendingClose = false;
+        let roomTimePlaybackEnded = false;
+
+        const tabReq = document.getElementById('tab-request'), tabQue = document.getElementById('tab-queue');
+        const secReq = document.getElementById('section-request'), secQue = document.getElementById('section-queue');
+
+        tabReq.onclick = () => {
+            tabReq.classList.add('tab-active'); tabQue.classList.remove('tab-active');
+            secReq.classList.remove('hidden'); secQue.classList.add('hidden');
+        };
+        tabQue.onclick = () => {
+            tabQue.classList.add('tab-active'); tabReq.classList.remove('tab-active');
+            secQue.classList.remove('hidden'); secReq.classList.add('hidden');
+        };
+
+        document.getElementById('admin-gate').onclick = () => {
+            const panel = document.getElementById('admin-panel');
+            const open = document.body.classList.contains('admin-panel-open');
+            if (open) {
+                document.body.classList.remove('admin-panel-open');
+                panel.classList.add('hidden');
+            } else {
+                panel.classList.remove('hidden');
+                document.body.classList.add('admin-panel-open');
+                requestAnimationFrame(() => {
+                    const header = document.querySelector('header');
+                    const nav = document.querySelector('nav');
+                    const headerNavHeight =
+                        (header?.offsetHeight || 0) +
+                        (nav?.offsetHeight || 0);
+                    document.documentElement.style.setProperty(
+                        '--header-nav-height',
+                        `${headerNavHeight}px`
+                    );
+                    document.documentElement.style.setProperty(
+                        '--panel-height',
+                        `${panel.offsetHeight}px`
+                    );
+                });
+            }
+            showToast("🎛 已切換進階控制面板");
+        };
+
+        async function addSong(videoId, title) {
+            const song = {
+                id: videoId,
+                title: title || "新點播歌曲",
+                uid: "u" + Date.now()
+            };
+            socket.emit("command", {
+                type: "ADD_SONG",
+                payload: { song }
+            });
+            showToast(`✨ 已加入待播清單：${song.title}`);
+        }
+
+        function escapeHtml(value) {
+            return String(value)
+                .replaceAll("&", "&amp;")
+                .replaceAll("<", "&lt;")
+                .replaceAll(">", "&gt;")
+                .replaceAll('"', "&quot;")
+                .replaceAll("'", "&#39;");
+        }
+
+        // --- 修正後的點歌邏輯 ---
+        document.getElementById('btn-add').onclick = async () => {
+            if (roomTimePendingClose || roomTimePlaybackEnded) {
+                showToast("包廂時間已到，僅管理員可操作");
+                return;
+            }
+            const urlInput = document.getElementById('yt-url');
+            const url = urlInput.value.trim();
+            const match = url.match(/(?:v=|be\/|embed\/|shorts\/)([a-zA-Z0-9_-]{11})/);
+            const directId = /^[a-zA-Z0-9_-]{11}$/.test(url) ? url : null;
+            const videoId = match?.[1] || directId;
+            if (videoId) {
+                const btn = document.getElementById('btn-add');
+                btn.disabled = true;
+                btn.innerText = "查詢中...";
+                try {
+                    let title = "新點播歌曲";
+                    try {
+                        const res = await fetch(`https://noembed.com/embed?url=https://www.youtube.com/watch?v=${videoId}`);
+                        const data = await res.json();
+                        if(data.title) title = data.title;
+                    } catch {}
+                    await addSong(videoId, title);
+                    urlInput.value = "";
+                } finally {
+                    btn.disabled = false;
+                    btn.innerHTML = "<span>🔎</span> 搜尋歌曲";
+                }
+                return;
+            }
+            if (!url) return showToast("⚠️ 請輸入歌名或 YouTube 網址");
+
+            const btn = document.getElementById('btn-add');
+            btn.disabled = true;
+            btn.innerText = "搜尋中...";
+            try {
+                const response = await fetch(`/api/search?q=${encodeURIComponent(url)}`);
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message || "搜尋失敗");
+                const results = document.getElementById("search-results");
+                results.innerHTML = data.results.map(item => `
+                    <div class="glass-effect p-3 rounded-2xl flex items-center gap-3">
+                        <img src="${item.thumbnail}" class="w-20 h-14 object-cover rounded-xl bg-black">
+                        <div class="flex-1 overflow-hidden">
+                            <p class="text-sm font-black text-white truncate">${escapeHtml(item.title)}</p>
+                            <p class="text-[10px] text-gray-500 truncate">${escapeHtml(item.author)}</p>
+                        </div>
+                        <button data-search-add="${item.id}" data-search-title="${escapeHtml(item.title)}" class="bg-purple-600 px-3 py-2 rounded-xl text-xs font-black text-white">加入</button>
+                    </div>
+                `).join("");
+                results.querySelectorAll("[data-search-add]").forEach(button => {
+                    button.onclick = () => addSong(
+                        button.dataset.searchAdd,
+                        button.dataset.searchTitle
+                    );
+                });
+            } catch (error) {
+                showToast(error.message || "搜尋失敗");
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = "<span>🔎</span> 搜尋歌曲";
+            }
+        };
+
+        const socket = io();
+        let connected = false;
+
+        socket.emit("room:join", { roomId, role: "remote" }, response => {
+            if (!response?.ok) {
+                document.getElementById('admin-status-text').innerText =
+                    response?.message || "未授權";
+                document.querySelectorAll('button').forEach(button => button.disabled = true);
+                return;
+            }
+            connected = true;
+            document.getElementById('admin-status-text').innerText =
+                `已連線至包廂：${roomId}`;
+            document.getElementById('admin-status-dot').className =
+                "w-2 h-2 bg-green-500 rounded-full animate-pulse";
+            document.querySelectorAll('button').forEach(button => button.disabled = false);
+            playlist = response.state.playlist || [];
+            updateCurrentSong(response.state);
+            isPaused = !response.state.isPlaying;
+            adminPaused = Boolean(response.state.adminPaused);
+            roomTimePendingClose =
+                Boolean(response.state.roomTimePendingClose);
+            roomTimePlaybackEnded =
+                Boolean(response.state.roomTimePlaybackEnded);
+            disableExpiredControls();
+            document.getElementById('btn-pause').setAttribute(
+                "aria-disabled",
+                adminPaused && isPaused ? "true" : "false"
+            );
+            render();
+        });
+
+        socket.on("state:update", ({ state }) => {
+            playlist = state.playlist || [];
+            updateCurrentSong(state);
+            isPaused = !state.isPlaying;
+            adminPaused = Boolean(state.adminPaused);
+            roomTimePendingClose =
+                Boolean(state.roomTimePendingClose);
+            roomTimePlaybackEnded =
+                Boolean(state.roomTimePlaybackEnded);
+            document.getElementById('queue-count').innerText = playlist.length;
+            document.getElementById('pause-icon').innerText = isPaused ? "▶️" : "⏸";
+            document.getElementById('pause-text').innerText = isPaused ? "播放" : "暫停";
+            document.getElementById('btn-pause').setAttribute(
+                "aria-disabled",
+                adminPaused && isPaused ? "true" : "false"
+            );
+            disableExpiredControls();
+            render();
+        });
+
+        function render() {
+            const q = document.getElementById('queue');
+            if (playlist.length === 0) {
+                q.innerHTML = `<div class="text-center py-20 opacity-30 text-sm">目前沒有待播歌曲</div>`;
+                return;
+            }
+
+            q.innerHTML = playlist.map((s, i) => `
+                <div class="glass-effect p-4 rounded-2xl flex items-center gap-4 ${i === 0 ? 'border-purple-500/50 bg-purple-500/10' : ''}">
+                    <div class="text-lg font-black italic opacity-20 w-6 text-center">${i + 1}</div>
+                    
+                    <div class="relative w-16 h-12 flex-shrink-0 bg-black rounded-lg overflow-hidden border border-white/5">
+                        <img src="https://img.youtube.com/vi/${s.id}/mqdefault.jpg" class="w-full h-full object-cover">
+                        ${i === 0 ? '<div class="absolute inset-0 bg-purple-600/30 flex items-center justify-center text-[10px] font-black">播放中</div>' : ''}
+                    </div>
+                    
+                    <div class="flex-1 overflow-hidden">
+                        <p class="text-[10px] font-black text-purple-400 uppercase mb-0.5">${i === 0 ? 'Now Playing' : 'Waiting'}</p>
+                        <p class="text-sm font-bold text-gray-200 truncate">${s.title}</p>
+                    </div>
+
+                    ${(isAdmin && i > 0) ? `
+                    <div class="flex flex-col gap-1">
+                        <button onclick="reorder(${i}, 'top')" class="text-[10px] font-black text-purple-400 bg-purple-500/10 px-2 py-1.5 rounded-lg border border-purple-500/20 active:bg-purple-500/30">插播</button>
+                        <button onclick="reorder(${i}, 'del')" class="text-[10px] font-black text-red-500/60 py-1 active:opacity-50 text-center">移除</button>
+                    </div>
+                    ` : ''}
+                </div>
+            `).join('');
+        }
+
+        function updateCurrentSong(state) {
+            const current = state.playlist?.[0];
+            const title = current?.title ||
+                (state.currentVideoId ? "目前歌曲" : "預設歌曲");
+            const id = current?.id ||
+                state.currentVideoId ||
+                (state.playlist?.length === 0 ? "2gf3cVY8IPE" : "");
+            document.getElementById("current-song-title").innerText = title;
+            document.getElementById("current-song-id").innerText =
+                id || "----";
+        }
+
+        socket.on("disconnect", () => {
+            connected = false;
+            document.getElementById('admin-status-text').innerText = "連線已斷線";
+            document.querySelectorAll('button').forEach(button => button.disabled = true);
+        });
+
+        socket.on("room:closed", ({ message }) => {
+            alert(message);
+            location.href = "index.html";
+        });
+
+        window.sendCmd = (cmd, val = 0) => {
+            if (!connected) return showToast("請先連線有效包廂");
+            if (roomTimePendingClose || roomTimePlaybackEnded) {
+                showToast("包廂時間已到，僅管理員可操作");
+                return;
+            }
+            const type = cmd === "seek" ? "SEEK"
+                : cmd === "pause" || cmd === "play" ? "PLAY_PAUSE"
+                : cmd === "replay" ? "REPLAY"
+                : cmd === "next" ? "NEXT_SONG" : null;
+            if (type) socket.emit("command", {
+                type,
+                payload: { val, seconds: val }
+            });
+        };
+
+        function disableExpiredControls() {
+            const locked = roomTimePendingClose || roomTimePlaybackEnded;
+            document.querySelectorAll("[data-control-lock]").forEach(button => {
+                button.setAttribute("aria-disabled", locked ? "true" : "false");
+                button.classList.toggle("opacity-40", locked);
+                button.classList.toggle("cursor-not-allowed", locked);
+            });
+            if (locked && !document.getElementById("toast").innerText.includes("包廂時間已到")) {
+                showToast("包廂時間已到，僅管理員可操作");
+            }
+        }
+        document.getElementById('btn-pause').onclick = () => {
+            if (adminPaused && isPaused) {
+                showToast("已由管理員暫停，請聯絡管理員解鎖");
+                return;
+            }
+            sendCmd(isPaused ? "play" : "pause");
+        };
+        document.getElementById('btn-replay').onclick = () => sendCmd("replay");
+        document.getElementById('btn-skip').onclick = async () => {
+            if (roomTimePendingClose || roomTimePlaybackEnded) {
+                showToast("包廂時間已到，僅管理員可操作");
+                return;
+            }
+            if(confirm("確定要切歌嗎？")) {
+                const newList = [...playlist]; newList.shift();
+                socket.emit("command", { type: "NEXT_SONG", payload: {} });
+                showToast("⏭ 已切換下一首");
+            }
+        };
+
+        window.reorder = async (idx, type) => {
+            if (roomTimePendingClose || roomTimePlaybackEnded) {
+                showToast("包廂時間已到，僅管理員可操作");
+                return;
+            }
+            if(!isAdmin) return;
+            const newList = [...playlist];
+            const target = newList.splice(idx, 1)[0];
+            if(type === 'top') {
+                newList.splice(1, 0, target);
+                showToast("📍 歌曲已移至最優先");
+            } else {
+                showToast("🗑 已移除歌曲");
+            }
+            socket.emit("command", {
+                type: type === "top" ? "PRIORITIZE_SONG" : "REMOVE_SONG",
+                payload: { uid: target.uid }
+            });
+        };
+
+        function showToast(msg) {
+            const t = document.getElementById('toast'); t.innerText = msg;
+            t.classList.remove('opacity-0', 'pointer-events-none');
+            setTimeout(() => t.classList.add('opacity-0', 'pointer-events-none'), 2500);
+        }
+        document.getElementById('btn-clear').onclick = () => { document.getElementById('yt-url').value = ""; };
+    </script>
+</body>
+</html>
